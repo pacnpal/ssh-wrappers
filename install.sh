@@ -336,32 +336,57 @@ build_block() {
     printf '%s\n' "$END_MARKER"
 }
 
-# Remove the managed block in-place via temp file (POSIX sed -i is non-portable).
-remove_block() {
-    file=$1
-    if ! grep -Fq "$BEGIN_MARKER" "$file" 2>/dev/null; then
-        return 1
-    fi
-    tmp=$(mktemp "${TMPDIR:-/tmp}/ssh-wrappers.XXXXXX")
+# Return the unique managed block's line range, empty if absent.
+managed_range() {
     awk -v b="$BEGIN_MARKER" -v e="$END_MARKER" '
-        $0 == b {skip=1; next}
-        skip && $0 == e {skip=0; next}
-        !skip {print}
-    ' "$file" > "$tmp"
-    # Trim a trailing blank line we may have left behind.
-    awk 'NR==FNR{n=NR;next} FNR==n && $0=="" {next} {print}' "$tmp" "$tmp" > "$tmp.2"
-    mv "$tmp.2" "$file"
-    rm -f "$tmp"
-    return 0
+        $0 == b {if (first || last) bad=1; first=NR}
+        $0 == e {if (!first || last) bad=1; last=NR}
+        END {
+            if (bad || (first && !last)) exit 2
+            if (first) print first, last
+        }
+    ' < "$1"
 }
 
-# --- uninstall path ---
-if [ "$MODE" = uninstall ]; then
-    if [ ! -e "$RC_FILE" ]; then
-        printf 'ssh-wrappers: %s does not exist — nothing to remove.\n' "$RC_FILE"
-        exit 0
+# Stage the entire replacement beside the original, so the final move is local.
+rewrite_block() (
+    file=$RC_FILE
+    if [ -L "$file" ]; then
+        printf 'ssh-wrappers: refusing to replace symlink %s; select its target explicitly with SSH_WRAPPERS_RC.\n' "$file" >&2
+        exit 1
     fi
-    if remove_block "$RC_FILE"; then
+    first=${range% *}
+    last=${range#* }
+    tmpdir=$(mktemp -d "$(dirname -- "$file")/.ssh-wrappers.XXXXXX") || exit 1
+    trap 'rm -rf "$tmpdir"' EXIT
+    trap 'exit 1' HUP INT TERM
+    tmp=$tmpdir/rc
+    cp -p -- "$file" "$tmp" || exit 1
+    {
+        head -n "$((first - 1))" < "$file" &&
+        tail -n "+$((last + 1))" < "$file" &&
+        if [ "$MODE" = install ]; then
+            printf '\n' && build_block
+        fi
+    } > "$tmp" || exit 1
+    mv -- "$tmp" "$file" || exit 1
+)
+
+range=
+if [ -e "$RC_FILE" ] || [ -L "$RC_FILE" ]; then
+    if [ ! -f "$RC_FILE" ] || [ ! -r "$RC_FILE" ]; then
+        printf 'ssh-wrappers: not a readable regular file: %s\n' "$RC_FILE" >&2
+        exit 1
+    fi
+    if ! range=$(managed_range "$RC_FILE"); then
+        printf 'ssh-wrappers: could not read one well-formed managed block in %s; left unchanged.\n' "$RC_FILE" >&2
+        exit 1
+    fi
+fi
+
+if [ "$MODE" = uninstall ]; then
+    if [ -n "$range" ]; then
+        rewrite_block || exit 1
         printf 'ssh-wrappers: removed managed block from %s\n' "$RC_FILE"
     else
         printf 'ssh-wrappers: no managed block found in %s — nothing to remove.\n' "$RC_FILE"
@@ -369,31 +394,30 @@ if [ "$MODE" = uninstall ]; then
     exit 0
 fi
 
-# --- install path ---
-
-# Make sure the rc file exists so we can append to it.
-if [ ! -e "$RC_FILE" ]; then
-    printf 'ssh-wrappers: creating %s\n' "$RC_FILE"
-    : > "$RC_FILE"
+if [ -n "$range" ] && [ "$FORCE" != 1 ]; then
+    printf 'ssh-wrappers: already installed in %s — nothing to do.\n' "$RC_FILE"
+    printf 'ssh-wrappers: use --uninstall first, or --force to replace with a different selection.\n' >&2
+    exit 0
 fi
-
-if grep -Fq "$BEGIN_MARKER" "$RC_FILE" 2>/dev/null; then
-    if [ "$FORCE" = 1 ]; then
-        printf 'ssh-wrappers: --force set; replacing existing managed block in %s\n' "$RC_FILE" >&2
-        remove_block "$RC_FILE" || :
-    else
-        printf 'ssh-wrappers: already installed in %s — nothing to do.\n' "$RC_FILE"
-        printf 'ssh-wrappers: use --uninstall first, or --force to replace with a different selection.\n' >&2
-        exit 0
+if [ -n "$range" ]; then
+    printf 'ssh-wrappers: --force set; replacing existing managed block in %s\n' "$RC_FILE" >&2
+else
+    if [ ! -e "$RC_FILE" ]; then
+        printf 'ssh-wrappers: creating %s\n' "$RC_FILE"
+        : > "$RC_FILE"
     fi
 fi
-
 # Detect existing wrapper definitions outside our managed block,
 # only for the wrappers we are about to install.
 defined_in_rc() {
     name=$1
-    grep -Eq "^[[:space:]]*(alias[[:space:]]+${name}=|${name}[[:space:]]*\(\)[[:space:]]*\{|function[[:space:]]+${name}([[:space:]]|\(|\{))" \
-        "$RC_FILE" 2>/dev/null
+    pattern="^[[:space:]]*(alias[[:space:]]+${name}=|${name}[[:space:]]*\(\)[[:space:]]*\{|function[[:space:]]+${name}([[:space:]]|\(|\{))"
+    if [ -n "$range" ]; then
+        awk -v first="${range% *}" -v last="${range#* }" 'NR < first || NR > last' < "$RC_FILE" |
+            grep -Eq "$pattern"
+    else
+        grep -Eq "$pattern" < "$RC_FILE"
+    fi
 }
 
 CONFLICTS=
@@ -446,11 +470,15 @@ if [ -n "$CONFLICTS" ]; then
     printf 'ssh-wrappers: --force set; appending despite existing definitions: %s\n' "$CONFLICTS" >&2
 fi
 
-# Append a clean blank line + the block.
-{
-    printf '\n'
-    build_block
-} >> "$RC_FILE"
+if [ -n "$range" ]; then
+    rewrite_block || exit 1
+else
+    # Append a clean blank line + the block.
+    {
+        printf '\n'
+        build_block
+    } >> "$RC_FILE"
+fi
 
 # Comma-join SELECTED for the user-facing message.
 joined=$(printf '%s' "$SELECTED" | tr -s ' ' | sed 's/ $//' | sed 's/ /, /g')
