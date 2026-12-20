@@ -6,6 +6,10 @@ When cutting a release, move the items below from `[Unreleased]` into a new date
 
 ## [Unreleased]
 
+## [v1.0.0] - 2026-12-20
+
+First tagged release.
+
 ### Fixed
 
 - `--uninstall` and `--force` no longer delete everything below an unmatched `# >>> ssh-wrappers >>>` marker. The installer now needs exactly one complete marker pair before it edits a startup file, and leaves a file with a missing, repeated or out-of-order marker unchanged.
