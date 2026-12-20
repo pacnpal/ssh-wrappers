@@ -341,6 +341,9 @@ build_block() {
 # and re-adding the block doesn't leave a blank line behind each time.
 managed_range() {
     awk -v b="$BEGIN_MARKER" -v e="$END_MARKER" '
+        {t = $0; sub(/\r$/, "", t); gsub(/^[ \t]+|[ \t]+$/, "", t)}
+        # A marker changed by CRLF or stray spaces is malformed, not absent.
+        (t == b || t == e) && $0 != t {bad=1}
         $0 == b {if (first || last) bad=1; first=NR; gap=blank}
         $0 == e {if (!first || last) bad=1; last=NR}
         {blank = ($0 == "")}
@@ -365,6 +368,9 @@ rewrite_block() (
     trap 'exit 1' HUP INT TERM
     tmp=$tmpdir/rc
     cp -p -- "$file" "$tmp" || exit 1
+    # cp -p copies a read-only mode too; open the stage for writing, then
+    # put the read-only bit back once it is rebuilt.
+    chmod u+w -- "$tmp" || exit 1
     {
         # BSD/macOS head rejects -n 0, so skip it when the block starts the file.
         if [ "$first" -gt 1 ]; then head -n "$((first - 1))" < "$file"; fi &&
@@ -373,6 +379,7 @@ rewrite_block() (
             printf '\n' && build_block
         fi
     } > "$tmp" || exit 1
+    if [ ! -w "$file" ]; then chmod u-w -- "$tmp" || exit 1; fi
     mv -- "$tmp" "$file" || exit 1
 )
 
