@@ -336,14 +336,17 @@ build_block() {
     printf '%s\n' "$END_MARKER"
 }
 
-# Return the unique managed block's line range, empty if absent.
+# Return the unique managed block's line range, empty if absent. The range
+# includes the one blank line install writes above the block, so removing
+# and re-adding the block doesn't leave a blank line behind each time.
 managed_range() {
     awk -v b="$BEGIN_MARKER" -v e="$END_MARKER" '
-        $0 == b {if (first || last) bad=1; first=NR}
+        $0 == b {if (first || last) bad=1; first=NR; gap=blank}
         $0 == e {if (!first || last) bad=1; last=NR}
+        {blank = ($0 == "")}
         END {
             if (bad || (first && !last)) exit 2
-            if (first) print first, last
+            if (first) print first - gap, last
         }
     ' < "$1"
 }
@@ -363,7 +366,8 @@ rewrite_block() (
     tmp=$tmpdir/rc
     cp -p -- "$file" "$tmp" || exit 1
     {
-        head -n "$((first - 1))" < "$file" &&
+        # BSD/macOS head rejects -n 0, so skip it when the block starts the file.
+        if [ "$first" -gt 1 ]; then head -n "$((first - 1))" < "$file"; fi &&
         tail -n "+$((last + 1))" < "$file" &&
         if [ "$MODE" = install ]; then
             printf '\n' && build_block
