@@ -6,6 +6,12 @@ When cutting a release, move the items below from `[Unreleased]` into a new date
 
 ## [Unreleased]
 
+### Fixed
+
+- `--uninstall` and `--force` no longer delete everything below an unmatched `# >>> ssh-wrappers >>>` marker. The installer now needs exactly one complete marker pair before it edits a startup file, and leaves a file with a missing, repeated or out-of-order marker unchanged.
+- Replacing or removing the managed block keeps the startup file's permissions, including a read-only one, and refuses to replace a symlinked startup file (set `SSH_WRAPPERS_RC` to its target instead). Removing the block keeps a missing final newline.
+- A marker line changed by CRLF line endings or stray spaces now counts as malformed, so the file is left unchanged instead of getting a second block.
+
 ### Added
 
 - `sshcp` — wraps `ssh-copy-id -o PubkeyAuthentication=no` so agent-loaded keys don't burn through the server's `MaxAuthTries` before the password prompt. Same fix `sshp` gives plain `ssh`, but for the key-push step.
